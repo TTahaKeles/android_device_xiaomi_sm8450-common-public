@@ -220,12 +220,7 @@ media.c2.hal.selection=aidl
 
 # Perf
 ro.vendor.extension_library=libqti-perfd-client.so
-<<<<<<< HEAD
-vendor.pasr.activemode.enabled=false
-vendor.pasr.enabled=false
 vendor.perf.framepacing.enable=1
-=======
->>>>>>> 6a5f97d (sm8450-common: Remove PASR leftovers)
 
 # Radio
 persist.dbg.volte_avail_ovr=1
