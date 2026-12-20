@@ -168,11 +168,9 @@ endif
 BUILD_BROKEN_VINTF_PRODUCT_COPY_FILES := true
 DEVICE_MATRIX_FILE := hardware/qcom-caf/common/compatibility_matrix.xml
 
-DEVICE_MANIFEST_SKUS += taro diwali cape ukee
+DEVICE_MANIFEST_SKUS := taro diwali cape ukee
 $(foreach sku, $(call to-upper, $(DEVICE_MANIFEST_SKUS)), \
     $(eval DEVICE_MANIFEST_$(sku)_FILES := \
-        $(COMMON_PATH)/vintf/vendor.dolby.media.c2.xml \
-        $(COMMON_PATH)/vintf/vendor.dolby.hardware.dms@2.0-service.xml \
         $(COMMON_PATH)/vintf/manifest.xml \
         $(COMMON_PATH)/vintf/manifest_xiaomi.xml \
         $(COMMON_PATH)/vintf/manifest_keymint_rkp.xml \
