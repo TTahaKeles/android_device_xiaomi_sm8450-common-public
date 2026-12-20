@@ -187,8 +187,7 @@ $(call inherit-product, hardware/dolby/dolby.mk)
 
 # DRM
 PRODUCT_PACKAGES += \
-    android.hardware.drm-service.clearkey \
-    duck_rkp
+    android.hardware.drm-service.clearkey
 
 # Face unlock
 TARGET_PROVIDES_FACE_UNLOCK_HAL := true
