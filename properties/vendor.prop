@@ -16,9 +16,7 @@ ro.audio.spatializer_enabled=true
 ro.audio.stereo_spatialization_enabled=true
 ro.config.vc_call_vol_steps=11
 ro.vendor.audio.camera.loopback.support=true
-ro.vendor.audio.dolby.dax.disable.fast.check=true
 ro.vendor.audio.dolby.dax.support=true
-ro.vendor.audio.dolby.surround.enable=true
 ro.vendor.audio.feature.spatial=7
 ro.vendor.audio.gain.support=true
 ro.vendor.audio.soundtrigger.appdefine.cnn.level=45
@@ -61,8 +59,6 @@ bluetooth.profile.asha.central.enabled=true
 persist.bluetooth.a2dp_offload.disabled=false
 persist.vendor.qcom.bluetooth.a2dp_mcast_test.enabled=false
 persist.vendor.qcom.bluetooth.a2dp_offload_cap=sbc-aac-aptx-aptxhd-ldac
-persist.vendor.btstack.enable.twsplus=true 
-persist.vendor.btstack.enable.twsplussho=true
 persist.vendor.qcom.bluetooth.aac_frm_ctl.enabled=true
 persist.vendor.qcom.bluetooth.aptxadaptiver2_1_support=false
 persist.vendor.qcom.bluetooth.aptxadaptiver2_2_support=false
@@ -73,11 +69,9 @@ vendor.hw.fm.init=0
 
 # Camera
 camera.disable_zsl_mode=true
-persist.vendor.camera.logInfoMask=false
 persist.vendor.vcb.enable=false
 ro.camera.enableCamera1MaxZsl=1
 ro.hardware.camera=xiaomi
-persist.vendor.camera.logLevel=0
 persist.vendor.camera.sensor=0
 vendor.camera.aux.packageexcludelist=com.adobe.scan.android,com.tencent.mm,us.zoom.videomeetings,in.org.npci.upiapp
 
@@ -177,9 +171,7 @@ debug.sf.enable_egl_image_tracker=0
 persist.sys.sf.color_mode=0
 persist.sys.sf.color_saturation=1.0
 persist.sys.sf.native_mode=258
-debug.sdm.support_writeback=0
 ro.surface_flinger.set_idle_timer_ms=500
-ro.vendor.all_modes.colorpick_adjust=true
 ro.gfx.driver.1=com.qualcomm.qti.gpudrivers.taro.api31
 ro.hardware.egl=adreno
 ro.hardware.vulkan=adreno
@@ -199,33 +191,17 @@ ro.surface_flinger.use_content_detection_for_refresh_rate=true
 ro.surface_flinger.wcg_composition_dataspace=143261696
 vendor.gralloc.disable_ubwc=0
 debug.sf.enable_transaction_tracing=false
-graphics.gpu.profiler.support=true
 ro.surface_flinger.set_display_power_timer_ms=1000
 renderthread.skia.reduceopstasksplitting=true
 
 # HWUI
 ro.hwui.render_ahead=30
-ro.hwui.drop_shadow_cache_size=6
-ro.hwui.gradient_cache_size=1
-ro.hwui.layer_cache_size=48
-ro.hwui.path_cache_size=32
-ro.hwui.r_buffer_cache_size=8
-ro.hwui.text_large_cache_height=1024
-ro.hwui.text_large_cache_width=2048
-ro.hwui.text_small_cache_height=1024
-ro.hwui.text_small_cache_width=1024
-ro.hwui.texture_cache_flushrate=0.4
-ro.hwui.texture_cache_size=72
-debug.hwui.use_hint_manager=true
 debug.hwui.target_cpu_time_percent=30
 debug.hwui.renderer=skiagl
-debug.hwui.show_overdraw=false
-debug.hwui.use_triple_buffering=true
 debug.renderengine.vulkan=false
 debug.renderengine.graphite=true
 debug.renderengine.backend=skiaglthreaded
 debug.stagefright.renderengine.backend=threaded
-renderthread.skia.reduceopstasksplitting=true
 
 # Incremental FS
 ro.incremental.enable=yes
@@ -244,7 +220,6 @@ media.c2.hal.selection=aidl
 
 # Perf
 ro.vendor.extension_library=libqti-perfd-client.so
-vendor.perf.framepacing.enable=1
 
 # Radio
 persist.dbg.volte_avail_ovr=1
@@ -268,21 +243,15 @@ telephony.lteOnCdmaDevice=1
 persist.vendor.rcs.singlereg.feature=1
 
 # Sensors
-persist.vendor.debug.collision.disable=true
 ro.vendor.sensors.xiaomi.double_tap=true
 ro.vendor.sensors.xiaomi.single_tap=true
 
 # SSR
 persist.vendor.ssr.restart_level=ALL_ENABLE
 
-# ScrollOptimizer
-persist.sys.perf.scroll_opt=true
-persist.sys.perf.scroll_opt.heavy_app=1
-
 # USB
 ro.usb.uvc.disable_video_encode_flag=true
 ro.usb.uvc.enabled=true
-ro.usb.uvc.disable_video_encode_flag=true
 sys.usb.mtp.batchcancel=1
 vendor.usb.controller=a600000.dwc3
 vendor.usb.diag.func.name=ffs
