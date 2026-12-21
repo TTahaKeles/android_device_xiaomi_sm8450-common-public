@@ -157,6 +157,10 @@ PRODUCT_PRODUCT_PROPERTIES += \
 PRODUCT_PACKAGES += \
     XiaomiParts
 
+# The game panel draws over running games; interpreted code would make it stutter.
+PRODUCT_DEXPREOPT_SPEED_APPS += \
+    XiaomiParts
+
 # Display
 PRODUCT_PACKAGES += \
     android.hardware.graphics.mapper@4.0-impl-qti-display \
