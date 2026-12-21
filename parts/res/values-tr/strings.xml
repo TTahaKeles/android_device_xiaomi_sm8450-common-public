@@ -55,4 +55,15 @@
     <string name="game_panel_theme_purple">Mor</string>
     <string name="game_panel_theme_orange">Turuncu</string>
     <string name="game_panel_theme_light">Açık</string>
+    <string name="resolution_title">Ekran çözünürlüğü</string>
+    <string name="resolution_summary">WQHD+, FHD+ ya da otomatik</string>
+    <string name="resolution_wqhd">WQHD+ (1440 × 3200)</string>
+    <string name="resolution_wqhd_summary">En keskin görüntü</string>
+    <string name="resolution_wqhd_short">WQHD+</string>
+    <string name="resolution_fhd">FHD+ (1080 × 2400)</string>
+    <string name="resolution_fhd_summary">Daha az pil harcar, daha serin çalışır</string>
+    <string name="resolution_fhd_short">FHD+</string>
+    <string name="resolution_auto">Otomatik</string>
+    <string name="resolution_auto_summary">Pil tasarrufunda ya da şarjda değilken %20 altında FHD+, diğer zamanlarda WQHD+</string>
+    <string name="resolution_footer">Çözünürlük değişince açık uygulamalar yeniden yüklenir. Otomatik modda değişiklik ekran kapanınca yapılır.</string>
 </resources>

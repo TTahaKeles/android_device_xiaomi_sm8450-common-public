@@ -159,4 +159,16 @@
     <string name="game_panel_theme_purple">Purple</string>
     <string name="game_panel_theme_orange">Orange</string>
     <string name="game_panel_theme_light">Light</string>
+    <!-- Screen resolution -->
+    <string name="resolution_title">Screen resolution</string>
+    <string name="resolution_summary">WQHD+, FHD+ or automatic</string>
+    <string name="resolution_wqhd">WQHD+ (1440 × 3200)</string>
+    <string name="resolution_wqhd_summary">Sharpest picture</string>
+    <string name="resolution_wqhd_short">WQHD+</string>
+    <string name="resolution_fhd">FHD+ (1080 × 2400)</string>
+    <string name="resolution_fhd_summary">Uses less battery and runs cooler</string>
+    <string name="resolution_fhd_short">FHD+</string>
+    <string name="resolution_auto">Automatic</string>
+    <string name="resolution_auto_summary">FHD+ in battery saver or below 20% off the charger, WQHD+ otherwise</string>
+    <string name="resolution_footer">Open apps reload when the resolution changes. In automatic mode the change waits until the screen turns off.</string>
 </resources>
