@@ -34,6 +34,7 @@ android_app {
         "androidx.compose.material_material-icons-core",
         "androidx.compose.runtime_runtime",
         "androidx.compose.ui_ui",
+        "androidx.dynamicanimation_dynamicanimation",
         "androidx.lifecycle_lifecycle-viewmodel-compose",
         "androidx.lifecycle_lifecycle-runtime-ktx",
         "androidx.lifecycle_lifecycle-service",
@@ -44,7 +45,6 @@ android_app {
         "-Xjvm-default=all",
         "-opt-in=kotlin.RequiresOptIn",
         "-opt-in=androidx.compose.material3.ExperimentalMaterial3ExpressiveApi",
-        "-P plugin:androidx.compose.compiler.plugins.kotlin:sourceInformation=true",
     ],
 
     optimize: {

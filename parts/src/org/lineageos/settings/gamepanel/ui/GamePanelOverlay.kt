@@ -5,32 +5,31 @@
 
 package org.lineageos.settings.gamepanel.ui
 
-import android.graphics.drawable.Drawable
+import android.content.Context
+import android.graphics.PointF
 import androidx.annotation.StringRes
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.MutableTransitionState
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.RowScope
@@ -42,46 +41,61 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ProvideTextStyle
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.snapshotFlow
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.layout.positionInWindow
+import androidx.compose.ui.platform.AndroidUiDispatcher
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -90,757 +104,637 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
-import kotlin.math.PI
-import kotlin.math.abs
-import kotlin.math.cos
-import kotlin.math.sin
+import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.lineageos.settings.R
 import org.lineageos.settings.gamepanel.GamePanelService
 import org.lineageos.settings.gamepanel.GameStats
 import org.lineageos.settings.gamepanel.PlayMode
 
-private val Numeric = TextStyle(fontFeatureSettings = "tnum")
+private val Margin = 12.dp
+private val CardShape = RoundedCornerShape(28.dp)
+private val BlockShape = RoundedCornerShape(20.dp)
+private val Digits = TextStyle(fontFeatureSettings = "tnum")
+private const val SCRIM = 0.34f
+
+/**
+ * How far the panel is out: 0 behind the screen's edge, 1 open. It follows the finger while the
+ * handle is pulled and a spring once it is let go. Only the drawing reads it, so moving the panel
+ * neither composes nor lays out anything.
+ */
+class PanelMotion {
+    var progress by mutableFloatStateOf(0f)
+        private set
+
+    /** Distance between closed and open, in pixels; the panel's layout sets it. */
+    var travel = 1000f
+
+    private var job: Job? = null
+
+    fun follow(to: Float) {
+        job?.cancel()
+        progress = to.coerceIn(0f, 1f)
+    }
+
+    /** [velocity] is the speed towards open, in pixels per second. */
+    fun settle(scope: CoroutineScope, open: Boolean, velocity: Float, onEnd: () -> Unit = {}) {
+        job?.cancel()
+        job = scope.launch(AndroidUiDispatcher.Main) {
+            animate(
+                initialValue = progress,
+                targetValue = if (open) 1f else 0f,
+                initialVelocity = velocity / travel,
+                animationSpec = spring(
+                    dampingRatio = if (open) 0.86f else 1f,
+                    stiffness = if (open) 460f else 700f,
+                    visibilityThreshold = 0.001f,
+                ),
+            ) { value, _ -> progress = value }
+            onEnd()
+        }
+    }
+}
+
+/** Names and icons of apps, loaded once in the background and kept for the panel. */
+class AppShelf(private val context: Context, private val scope: CoroutineScope) {
+    private val icons = ConcurrentHashMap<String, MutableStateFlow<ImageBitmap?>>()
+    private val labels = ConcurrentHashMap<String, String>()
+    private val iconPx = (48 * context.resources.displayMetrics.density).toInt()
+
+    fun icon(pkg: String): StateFlow<ImageBitmap?> = icons.getOrPut(pkg) {
+        MutableStateFlow<ImageBitmap?>(null).also { slot ->
+            scope.launch(Dispatchers.Default) {
+                slot.value = runCatching {
+                    context.packageManager.getApplicationIcon(pkg).toBitmap(iconPx, iconPx)
+                        .asImageBitmap().also { it.prepareToDraw() }
+                }.getOrNull()
+            }
+        }
+    }
+
+    fun label(pkg: String): String = labels.getOrPut(pkg) {
+        runCatching {
+            val pm = context.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString()
+        }.getOrDefault(pkg)
+    }
+}
 
 /** The panel's own Material theme: the chosen palette over the system font. */
 @Composable
 private fun PanelMaterial(theme: PanelTheme, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val scheme = remember(theme) { theme.colorScheme(context) }
-    MaterialTheme(colorScheme = scheme, content = content)
-}
-
-// ---- Edge handle -------------------------------------------------------------------------------
-
-/** Thin pill on the screen edge: swipe inward or tap to open, drag along the edge to move. */
-@Composable
-fun GamePanelHandle(
-    onRight: Boolean,
-    onOpen: () -> Unit,
-    onMoveBy: (Float) -> Unit,
-    onMoveEnd: () -> Unit,
-) {
-    val openDistance = with(LocalDensity.current) { 24.dp.toPx() }
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .pointerInput(onRight) {
-                var inward = 0f
-                var opened = false
-                detectDragGestures(
-                    onDragStart = { inward = 0f; opened = false },
-                    onDragEnd = onMoveEnd,
-                    onDragCancel = onMoveEnd,
-                ) { change, drag ->
-                    change.consume()
-                    inward += if (onRight) -drag.x else drag.x
-                    if (!opened && inward > openDistance) {
-                        opened = true
-                        onOpen()
-                    } else if (abs(drag.y) > abs(drag.x)) {
-                        onMoveBy(drag.y)
-                    }
-                }
-            }
-            .pointerInput(Unit) { detectTapGestures(onTap = { onOpen() }) },
-        contentAlignment = if (onRight) Alignment.CenterEnd else Alignment.CenterStart,
-    ) {
-        Box(
-            modifier = Modifier
-                .padding(horizontal = 4.dp)
-                .width(5.dp)
-                .height(60.dp)
-                .clip(CircleShape)
-                .background(
-                    Brush.verticalGradient(listOf(Color(0x33FFFFFF), Color(0xB3FFFFFF), Color(0x33FFFFFF))),
-                ),
-        )
+    MaterialTheme(colorScheme = scheme) {
+        // The default body style spaces letters out, which small labels have no room for.
+        ProvideTextStyle(TextStyle(letterSpacing = 0.sp), content)
     }
 }
 
 // ---- Panel -------------------------------------------------------------------------------------
 
-private enum class Tab(@StringRes val label: Int, val icon: ImageVector) {
-    STATUS(R.string.game_panel_tab_status, PanelIcons.Chart),
-    TOOLS(R.string.game_panel_tab_tools, PanelIcons.Tiles),
-    WINDOWS(R.string.game_panel_tab_windows, PanelIcons.Window),
-}
-
 @Composable
-fun GamePanelOverlay(
-    service: GamePanelService,
-    fromRight: Boolean,
-    favorites: List<String>,
-    onDismissed: () -> Unit,
-) {
-    val open by service.panelOpen.collectAsState()
-    val visible = remember { MutableTransitionState(false) }
-    visible.targetState = open
-
-    // Remove the window once the exit animation has finished.
-    LaunchedEffect(visible) {
-        snapshotFlow { visible.isIdle && !visible.currentState && !visible.targetState }
-            .first { it }
-        onDismissed()
-    }
-
-    val scrim by animateFloatAsState(if (open) 0.32f else 0f, tween(220), label = "scrim")
-
-    PanelMaterial(service.theme) {
-        BoxWithConstraints(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = scrim))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = service::closePanel,
-                ),
-            contentAlignment = if (fromRight) Alignment.CenterEnd else Alignment.CenterStart,
-        ) {
-            val landscape = maxWidth > maxHeight
-            val width = (maxWidth - 24.dp).coerceAtMost(476.dp)
-            AnimatedVisibility(
-                visibleState = visible,
-                enter = slideInHorizontally(spring(dampingRatio = 0.86f, stiffness = 420f)) {
-                    if (fromRight) it else -it
-                } + fadeIn(tween(160)),
-                exit = slideOutHorizontally(tween(200)) { if (fromRight) it else -it } + fadeOut(tween(160)),
-            ) {
-                PanelSurface(service, favorites, width, landscape)
-            }
-        }
-    }
-}
-
-@Composable
-private fun PanelSurface(service: GamePanelService, favorites: List<String>, width: Dp, landscape: Boolean) {
-    val c = MaterialTheme.colorScheme
-    var tab by remember { mutableStateOf(Tab.STATUS) }
-    val shape = RoundedCornerShape(28.dp)
-    Row(
-        modifier = Modifier
-            .padding(12.dp)
-            .width(width)
-            .then(if (landscape) Modifier.fillMaxHeight() else Modifier.height(560.dp))
-            .shadow(16.dp, shape)
-            .clip(shape)
-            .background(c.surface)
-            // Taps inside the panel must not reach the scrim.
-            .clickable(remember { MutableInteractionSource() }, indication = null) {},
-    ) {
-        NavRail(tab, onSelect = { tab = it }, onSettings = service::openSettings)
-        Crossfade(tab, animationSpec = tween(180), label = "tab") { current ->
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(start = 4.dp, top = 16.dp, end = 16.dp, bottom = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                when (current) {
-                    Tab.STATUS -> StatusTab(service)
-                    Tab.TOOLS -> ToolsTab(service)
-                    Tab.WINDOWS -> WindowsTab(service, favorites)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun NavRail(selected: Tab, onSelect: (Tab) -> Unit, onSettings: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier.width(84.dp).fillMaxHeight().padding(top = 16.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
+fun GamePanelOverlay(service: GamePanelService, fromRight: Boolean) {
+    val theme by service.theme.collectAsState()
+    val motion = service.motion
+    PanelMaterial(theme) {
         Box(
             modifier = Modifier
-                .padding(bottom = 6.dp)
-                .size(56.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(c.primaryContainer)
-                .clickable(role = Role.Button, onClick = onSettings),
-            contentAlignment = Alignment.Center,
+                .fillMaxSize()
+                .drawBehind { drawRect(Color.Black, alpha = SCRIM * motion.progress.coerceIn(0f, 1f)) }
+                .pointerInput(Unit) { detectTapGestures { service.closePanel() } },
+            contentAlignment = if (fromRight) AbsoluteAlignment.CenterRight else AbsoluteAlignment.CenterLeft,
         ) {
-            Icon(PanelIcons.Gear, stringResource(R.string.game_panel_settings), tint = c.onPrimaryContainer)
+            PanelCard(service, motion, fromRight)
         }
-        Tab.entries.forEach { tab ->
-            val on = tab == selected
-            val indicator by animateColorAsState(
-                if (on) c.secondaryContainer else c.secondaryContainer.copy(alpha = 0f), label = "rail",
+    }
+}
+
+@Composable
+private fun PanelCard(service: GamePanelService, motion: PanelMotion, fromRight: Boolean) {
+    val c = MaterialTheme.colorScheme
+    val config = LocalConfiguration.current
+    val landscape = config.screenWidthDp > config.screenHeightDp
+    val side = if (fromRight) 1f else -1f
+    val margin = with(LocalDensity.current) { Margin.toPx() }
+    val open by service.panelOpen.collectAsState()
+    var picking by remember { mutableStateOf(false) }
+    LaunchedEffect(open) { if (!open) picking = false }
+
+    val card = Modifier
+        .padding(Margin)
+        .onSizeChanged { motion.travel = it.width + margin }
+        .graphicsLayer {
+            translationX = side * (1f - motion.progress) * (size.width + margin)
+            shadowElevation = 10.dp.toPx()
+            shape = CardShape
+            clip = true
+        }
+        // The panel can be pushed back out from anywhere on it.
+        .draggable(
+            state = rememberDraggableState { motion.follow(motion.progress - side * it / motion.travel) },
+            orientation = Orientation.Horizontal,
+            onDragStopped = { velocity ->
+                val out = side * velocity
+                if (out > 900f || motion.progress < 0.7f && out > -300f) service.closePanel(-out)
+                else motion.settle(this, true, -out)
+            },
+        )
+        .pointerInput(Unit) { detectTapGestures {} }
+        .background(c.surface)
+
+    if (landscape) {
+        Row(card.fillMaxHeight().width((config.screenWidthDp.dp - Margin * 2).coerceAtMost(468.dp))) {
+            if (!fromRight) AppRail(service, vertical = true) { picking = true }
+            PanelPage(service, picking, landscape = true, Modifier.weight(1f)) { picking = false }
+            if (fromRight) AppRail(service, vertical = true) { picking = true }
+        }
+    } else {
+        Column(card.width(config.screenWidthDp.dp - Margin * 2)) {
+            PanelPage(service, picking, landscape = false, Modifier.fillMaxWidth()) { picking = false }
+            AppRail(service, vertical = false) { picking = true }
+        }
+    }
+}
+
+@Composable
+private fun PanelPage(
+    service: GamePanelService,
+    picking: Boolean,
+    landscape: Boolean,
+    modifier: Modifier,
+    onPicked: () -> Unit,
+) {
+    Crossfade(picking, modifier, tween(160), label = "page") { pick ->
+        val page = Modifier
+            .padding(horizontal = 14.dp, vertical = 12.dp)
+            .then(if (landscape) Modifier.fillMaxSize() else Modifier.fillMaxWidth())
+        if (pick) AppPicker(service, if (landscape) page else page.height(420.dp), onPicked)
+        else Dashboard(service, landscape, page)
+    }
+}
+
+@Composable
+private fun Dashboard(service: GamePanelService, landscape: Boolean, modifier: Modifier) {
+    val stats by service.stats.collectAsState()
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Header(service, stats.batteryLevel, stats.batteryTemp, stats.charging)
+        Row(
+            modifier = if (landscape) Modifier.weight(1f) else Modifier.height(116.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FpsBlock(stats.fps, stats.fpsHistory, Modifier.weight(1f).fillMaxHeight())
+            GaugeBlock(stats, Modifier.weight(1.25f).fillMaxHeight())
+        }
+        ModeGroup(service)
+        Tools(service)
+        BrightnessBar(service)
+    }
+}
+
+// ---- Dashboard ---------------------------------------------------------------------------------
+
+@Composable
+private fun Header(service: GamePanelService, battery: Int?, batteryTemp: Float?, charging: Boolean) {
+    val c = MaterialTheme.colorScheme
+    val game by service.gamePackage.collectAsState()
+    val played by service.playTime.collectAsState()
+    val week = played.firstOrNull { it.pkg == game }?.weekMs
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Column(Modifier.weight(1f)) {
+            Text(
+                remember(game) { service.shelf.label(game) },
+                fontSize = 17.sp,
+                lineHeight = 21.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = c.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
             )
-            Column(
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    role = Role.Tab,
-                ) { onSelect(tab) },
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Box(
-                    modifier = Modifier.size(56.dp, 32.dp).clip(CircleShape).background(indicator),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Icon(tab.icon, null, tint = if (on) c.onSecondaryContainer else c.onSurfaceVariant)
-                }
+            if (week != null) {
                 Text(
-                    stringResource(tab.label),
+                    stringResource(R.string.game_panel_week, duration(week)),
                     fontSize = 12.sp,
-                    fontWeight = if (on) FontWeight.SemiBold else FontWeight.Medium,
-                    color = if (on) c.onSurface else c.onSurfaceVariant,
+                    lineHeight = 15.sp,
+                    color = c.onSurfaceVariant,
                     maxLines = 1,
                 )
             }
         }
-    }
-}
-
-// ---- Status tab --------------------------------------------------------------------------------
-
-@Composable
-private fun StatusTab(service: GamePanelService) {
-    val c = MaterialTheme.colorScheme
-    val stats by service.stats.collectAsState()
-    val game by service.gamePackage.collectAsState()
-    val mode by service.mode.collectAsState()
-    val playTime by service.playTime.collectAsState()
-    val label = remember(game) { service.appLabel(game) }
-    val week = playTime.firstOrNull { it.pkg == game }
-
-    Row(verticalAlignment = Alignment.Bottom) {
-        Text(
-            label,
-            modifier = Modifier.weight(1f),
-            fontSize = 22.sp,
-            fontWeight = FontWeight.SemiBold,
-            color = c.onSurface,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        if (week != null) {
+        if (battery != null) {
+            BatteryGlyph(battery, charging, c.onSurfaceVariant, c.primary)
             Text(
-                stringResource(R.string.game_panel_week, duration(week.weekMs)),
+                stringResource(R.string.game_panel_percent, battery) +
+                    (batteryTemp?.let { "  %.0f°".format(it) } ?: ""),
+                modifier = Modifier.padding(start = 6.dp, end = 10.dp),
+                style = Digits,
                 fontSize = 13.sp,
                 color = c.onSurfaceVariant,
             )
         }
-    }
-    FpsHero(stats)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        StatCell(R.string.game_panel_cpu, stats.cpuUsage?.toString(), "%",
-            stats.cpuClockMhz?.let { "%.1f GHz".format(it / 1000f) })
-        StatCell(R.string.game_panel_gpu, stats.gpuUsage?.toString(), "%",
-            stats.gpuClockMhz?.let { "$it MHz" })
-        StatCell(R.string.game_panel_temp, stats.cpuTemp?.let { "%.0f".format(it) }, "°",
-            stringResource(R.string.game_panel_temp_cpu))
-    }
-    BatteryRow(stats)
-    ModeGroup(mode, service::setMode)
-}
-
-@Composable
-private fun FpsHero(stats: GameStats) {
-    val c = MaterialTheme.colorScheme
-    val history = stats.fpsHistory.filter { it > 0 }
-    val low = history.minOrNull()
-    val avg = if (history.isEmpty()) 0 else history.average().toInt()
-    val smooth = low == null || low >= avg * 0.85f
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(c.primaryContainer)
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
         Box(
-            modifier = Modifier.size(92.dp).clip(CookieShape).background(c.primary),
+            modifier = Modifier
+                .size(38.dp)
+                .clip(CircleShape)
+                .background(c.surfaceContainerHigh)
+                .clickable(role = Role.Button, onClick = service::openSettings),
             contentAlignment = Alignment.Center,
         ) {
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(stats.fps?.toString() ?: "–", style = Numeric, fontSize = 30.sp,
-                    fontWeight = FontWeight.Bold, color = c.onPrimary, lineHeight = 30.sp)
-                Text("FPS", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = c.onPrimary)
-            }
-        }
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(
-                stringResource(if (smooth) R.string.game_panel_smooth else R.string.game_panel_stutter),
-                fontSize = 16.sp,
-                fontWeight = FontWeight.SemiBold,
-                color = c.onPrimaryContainer,
-            )
-            if (low != null) {
-                Text(
-                    stringResource(R.string.game_panel_fps_window, low),
-                    fontSize = 12.sp,
-                    color = c.onPrimaryContainer.copy(alpha = 0.8f),
-                )
-            }
-            Sparkline(history, c.onPrimaryContainer, Modifier.fillMaxWidth().height(34.dp))
+            Icon(PanelIcons.Sliders, stringResource(R.string.game_panel_settings), Modifier.size(19.dp), c.onSurface)
         }
     }
 }
 
 @Composable
-private fun RowScope.StatCell(@StringRes title: Int, value: String?, unit: String, sub: String?) {
-    val c = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .weight(1f)
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.surfaceContainer)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-    ) {
-        Text(stringResource(title), fontSize = 12.sp, color = c.onSurfaceVariant, maxLines = 1)
-        Row(verticalAlignment = Alignment.Bottom) {
-            Text(value ?: "–", style = Numeric, fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-                color = c.onSurface)
-            if (value != null) {
-                Text(unit, fontSize = 14.sp, color = c.onSurface, modifier = Modifier.padding(bottom = 2.dp))
-            }
-        }
-        Text(sub ?: "", fontSize = 11.sp, color = c.onSurfaceVariant, maxLines = 1)
-    }
-}
-
-@Composable
-private fun BatteryRow(stats: GameStats) {
-    val c = MaterialTheme.colorScheme
-    val level = stats.batteryLevel ?: return
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
-            .background(c.surfaceContainer)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Text(stringResource(R.string.game_panel_battery_level, level), fontSize = 12.sp,
-            color = c.onSurfaceVariant, style = Numeric)
-        WavyProgress(level / 100f, c.primary, c.surfaceContainerHighest, Modifier.weight(1f).height(12.dp))
-        Text(
-            if (stats.charging) stringResource(R.string.game_panel_charging)
-            else stats.batteryTemp?.let { "%.1f °C".format(it) } ?: "",
-            fontSize = 12.sp,
-            color = c.onSurfaceVariant,
+private fun BatteryGlyph(level: Int, charging: Boolean, outline: Color, fill: Color) {
+    Canvas(Modifier.size(22.dp, 12.dp)) {
+        val line = 1.4.dp.toPx()
+        val body = Size(size.width - 3.dp.toPx(), size.height - line)
+        val r = androidx.compose.ui.geometry.CornerRadius(3.2.dp.toPx())
+        drawRoundRect(outline, Offset(line / 2, line / 2), body, r, Stroke(line))
+        drawLine(
+            outline, Offset(size.width - line / 2, size.height * 0.34f),
+            Offset(size.width - line / 2, size.height * 0.66f), line, StrokeCap.Round,
+        )
+        val inset = line * 1.9f
+        drawRoundRect(
+            if (charging) fill else outline,
+            Offset(inset, inset),
+            Size((body.width + line - inset * 2) * level / 100f, size.height - inset * 2),
+            androidx.compose.ui.geometry.CornerRadius(1.6.dp.toPx()),
         )
     }
 }
 
-/** Material 3 Expressive connected button group: the selected button widens into a pill. */
+/** The frame rate over its own recent history. */
 @Composable
-private fun ModeGroup(selected: PlayMode, onSelect: (PlayMode) -> Unit) {
+private fun FpsBlock(fps: Int?, history: List<Int>, modifier: Modifier) {
     val c = MaterialTheme.colorScheme
-    val modes = listOf(
-        Triple(PlayMode.QUIET, R.string.game_panel_mode_quiet, PanelIcons.Leaf),
-        Triple(PlayMode.FIELD, R.string.game_panel_mode_balanced, PanelIcons.Scale),
-        Triple(PlayMode.ASSAULT, R.string.game_panel_mode_performance, PanelIcons.Flame),
-    )
-    Row(modifier = Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        modes.forEachIndexed { i, (mode, label, icon) ->
-            val on = mode == selected
-            val weight by animateFloatAsState(if (on) 1.25f else 1f, label = "w")
-            val outer = 20.dp
-            val inner by animateDpAsState(if (on) 20.dp else 8.dp, label = "r")
-            val shape = RoundedCornerShape(
-                topStart = if (i == 0) outer else inner,
-                bottomStart = if (i == 0) outer else inner,
-                topEnd = if (i == modes.lastIndex) outer else inner,
-                bottomEnd = if (i == modes.lastIndex) outer else inner,
+    val seen = history.filter { it > 0 }
+    Box(
+        modifier
+            .clip(BlockShape)
+            .background(c.primaryContainer)
+            .drawBehind {
+                if (seen.size < 2) return@drawBehind
+                val lo = seen.min() - 6f
+                val hi = seen.max() + 4f
+                val top = size.height * 0.5f
+                val room = size.height - top - 8.dp.toPx()
+                val step = size.width / (seen.size - 1)
+                val line = Path()
+                seen.forEachIndexed { i, v ->
+                    val y = top + room * (1 - (v - lo) / (hi - lo))
+                    if (i == 0) line.moveTo(0f, y) else line.lineTo(i * step, y)
+                }
+                val area = Path().apply {
+                    addPath(line)
+                    lineTo(size.width, size.height)
+                    lineTo(0f, size.height)
+                    close()
+                }
+                drawPath(area, Brush.verticalGradient(listOf(c.primary.copy(alpha = 0.42f), Color.Transparent), top))
+                drawPath(line, c.primary, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+            },
+    ) {
+        Row(Modifier.padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.Bottom) {
+            Text(
+                fps?.toString() ?: "–",
+                modifier = Modifier.alignByBaseline(),
+                style = Digits,
+                fontSize = 36.sp,
+                lineHeight = 40.sp,
+                fontWeight = FontWeight.Bold,
+                color = c.onPrimaryContainer,
             )
-            val bg by animateColorAsState(if (on) c.primary else c.surfaceContainerHigh, label = "bg")
-            val fg = if (on) c.onPrimary else c.onSurface
+            Text(
+                "FPS",
+                modifier = Modifier.alignByBaseline().padding(start = 5.dp),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Medium,
+                color = c.onPrimaryContainer.copy(alpha = 0.8f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun GaugeBlock(stats: GameStats, modifier: Modifier) {
+    val c = MaterialTheme.colorScheme
+    Row(
+        modifier.clip(BlockShape).background(c.surfaceContainer).padding(horizontal = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Gauge(R.string.game_panel_cpu, stats.cpuUsage?.div(100f), stats.cpuUsage?.toString(), c.primary)
+        Gauge(R.string.game_panel_gpu, stats.gpuUsage?.div(100f), stats.gpuUsage?.toString(), c.tertiary)
+        val temp = stats.cpuTemp
+        Gauge(
+            R.string.game_panel_temp,
+            temp?.let { ((it - 25) / 70).coerceIn(0f, 1f) },
+            temp?.let { "%.0f°".format(it) },
+            if (temp != null && temp >= 85) c.error else c.secondary,
+        )
+    }
+}
+
+/** Open ring with its value inside; the ring moves without composing anything. */
+@Composable
+private fun RowScope.Gauge(@StringRes label: Int, fraction: Float?, value: String?, color: Color) {
+    val c = MaterialTheme.colorScheme
+    val sweep = animateFloatAsState(fraction ?: 0f, tween(420), label = "gauge")
+    Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(56.dp), contentAlignment = Alignment.Center) {
+            Canvas(Modifier.fillMaxSize()) {
+                val w = 5.dp.toPx()
+                val box = Size(size.width - w, size.height - w)
+                val at = Offset(w / 2, w / 2)
+                val stroke = Stroke(w, cap = StrokeCap.Round)
+                drawArc(c.surfaceContainerHighest, 135f, 270f, false, at, box, style = stroke)
+                if (sweep.value > 0.005f) drawArc(color, 135f, 270f * sweep.value, false, at, box, style = stroke)
+            }
+            Text(value ?: "–", style = Digits, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = c.onSurface)
+        }
+        Text(
+            stringResource(label), fontSize = 11.sp, lineHeight = 14.sp, color = c.onSurfaceVariant, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+        )
+    }
+}
+
+@Composable
+private fun ModeGroup(service: GamePanelService) {
+    val c = MaterialTheme.colorScheme
+    val selected by service.mode.collectAsState()
+    val modes = remember {
+        listOf(
+            Triple(PlayMode.QUIET, R.string.game_panel_mode_quiet, PanelIcons.Leaf),
+            Triple(PlayMode.FIELD, R.string.game_panel_mode_balanced, PanelIcons.Scale),
+            Triple(PlayMode.ASSAULT, R.string.game_panel_mode_performance, PanelIcons.Flame),
+        )
+    }
+    Row(
+        Modifier.fillMaxWidth().height(42.dp).clip(CircleShape).background(c.surfaceContainer).padding(3.dp),
+        horizontalArrangement = Arrangement.spacedBy(3.dp),
+    ) {
+        modes.forEach { (mode, label, icon) ->
+            val on = mode == selected
+            val bg by animateColorAsState(if (on) c.primary else c.primary.copy(alpha = 0f), tween(180), label = "bg")
+            val fg = if (on) c.onPrimary else c.onSurfaceVariant
             Row(
                 modifier = Modifier
-                    .weight(weight)
-                    .height(40.dp)
-                    .clip(shape)
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clip(CircleShape)
                     .background(bg)
-                    .clickable(role = Role.RadioButton) { onSelect(mode) },
+                    .clickable(role = Role.RadioButton) { service.setMode(mode) },
                 horizontalArrangement = Arrangement.Center,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Icon(icon, null, tint = fg, modifier = Modifier.size(17.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(label), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = fg,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Icon(icon, null, Modifier.size(16.dp), fg)
+                Text(
+                    stringResource(label), Modifier.padding(start = 6.dp), fontSize = 13.sp,
+                    fontWeight = FontWeight.SemiBold, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
             }
         }
     }
 }
 
-// ---- Tools tab ---------------------------------------------------------------------------------
-
 @Composable
-private fun ToolsTab(service: GamePanelService) {
-    val c = MaterialTheme.colorScheme
-    val toggles by service.toggles.collectAsState()
-    Text(stringResource(R.string.game_panel_tab_tools), fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-        color = c.onSurface)
+private fun Tools(service: GamePanelService) {
+    val on by service.toggles.collectAsState()
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ToolTile(PanelIcons.Moon, R.string.game_panel_dnd, toggles.doNotDisturb, service::toggleDoNotDisturb)
-        ToolTile(PanelIcons.Fps, R.string.game_panel_hud, toggles.fpsHud, service::toggleFpsHud)
-    }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ToolTile(PanelIcons.Lock, R.string.game_panel_brightness, toggles.brightnessLock,
-            service::toggleBrightnessLock)
-        ToolTile(PanelIcons.Shot, R.string.game_panel_screenshot, null, service::takeScreenshot)
-    }
-    BrightnessSlider(service)
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(c.surfaceContainer)
-            .clickable(onClick = service::openSettings)
-            .padding(14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Icon(PanelIcons.Gear, null, tint = c.onSurfaceVariant)
-        Text(stringResource(R.string.game_panel_more), fontSize = 14.sp, color = c.onSurface,
-            modifier = Modifier.weight(1f))
-        Icon(PanelIcons.Chevron, null, tint = c.onSurfaceVariant)
+        Tool(PanelIcons.Moon, R.string.game_panel_dnd, on.doNotDisturb, service::toggleDoNotDisturb)
+        Tool(PanelIcons.Fps, R.string.game_panel_hud, on.fpsHud, service::toggleFpsHud)
+        Tool(PanelIcons.Lock, R.string.game_panel_brightness_level, on.brightnessLock, service::toggleBrightnessLock)
+        Tool(PanelIcons.Shot, R.string.game_panel_screenshot, null, service::takeScreenshot)
     }
 }
 
-/** Quick-settings style tile; an active tile rounds into a pill. [on] null: a one-shot action. */
+/** [on] null: does one thing when tapped instead of switching. */
 @Composable
-private fun RowScope.ToolTile(icon: ImageVector, @StringRes label: Int, on: Boolean?, onClick: () -> Unit) {
+private fun RowScope.Tool(icon: ImageVector, @StringRes label: Int, on: Boolean?, onClick: () -> Unit) {
     val c = MaterialTheme.colorScheme
     val active = on == true
-    val radius by animateDpAsState(if (active) 32.dp else 18.dp, label = "tile")
-    val bg by animateColorAsState(if (active) c.primary else c.surfaceContainerHigh, label = "tilebg")
+    val bg by animateColorAsState(if (active) c.primary else c.surfaceContainer, tween(180), label = "tool")
+    val radius by animateDpAsState(if (active) 28.dp else 18.dp, label = "toolShape")
     val fg = if (active) c.onPrimary else c.onSurface
-    Row(
+    Column(
         modifier = Modifier
             .weight(1f)
-            .height(64.dp)
+            .height(60.dp)
             .clip(RoundedCornerShape(radius))
             .background(bg)
             .clickable(role = if (on == null) Role.Button else Role.Switch, onClick = onClick)
-            .padding(horizontal = 14.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+            .padding(horizontal = 4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
     ) {
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(CircleShape)
-                .background(if (active) c.onPrimary.copy(alpha = 0.14f) else c.surfaceContainerHighest),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(icon, null, tint = fg, modifier = Modifier.size(19.dp))
-        }
-        Column {
-            Text(stringResource(label), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = fg,
-                maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(
-                stringResource(
-                    when (on) {
-                        null -> R.string.game_panel_tap
-                        true -> R.string.game_panel_on
-                        false -> R.string.game_panel_off
-                    },
-                ),
-                fontSize = 12.sp,
-                color = fg.copy(alpha = 0.75f),
-            )
-        }
+        Icon(icon, null, Modifier.size(20.dp), fg)
+        Text(
+            stringResource(label), Modifier.padding(top = 4.dp), fontSize = 11.sp, lineHeight = 13.sp,
+            color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
     }
 }
 
-/** Expressive slider: a thick split track with a bar handle; drag or tap to set. */
 @Composable
-private fun BrightnessSlider(service: GamePanelService) {
+private fun BrightnessBar(service: GamePanelService) {
     val c = MaterialTheme.colorScheme
-    var value by remember { mutableFloatStateOf(service.brightness()) }
-    var widthPx by remember { mutableIntStateOf(1) }
-    val set = { x: Float ->
-        value = (x / widthPx).coerceIn(0.02f, 1f)
-        service.setBrightness(value)
-    }
-    Column(
+    val open by service.panelOpen.collectAsState()
+    var value by remember { mutableFloatStateOf(0.5f) }
+    val covered by remember { derivedStateOf { value > 0.09f } }
+    LaunchedEffect(open) { if (open) value = service.brightness() }
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .height(38.dp)
+            .clip(CircleShape)
             .background(c.surfaceContainer)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-    ) {
-        Row {
-            Text(stringResource(R.string.game_panel_brightness_level), fontSize = 13.sp,
-                color = c.onSurfaceVariant, modifier = Modifier.weight(1f))
-            Text("%${(value * 100).toInt()}", fontSize = 13.sp, color = c.onSurfaceVariant, style = Numeric)
-        }
-        Spacer(Modifier.height(10.dp))
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(48.dp)
-                .pointerInput(Unit) { detectTapGestures { set(it.x) } }
-                .pointerInput(Unit) {
-                    detectHorizontalDragGestures { change, _ ->
-                        change.consume()
-                        set(change.position.x)
-                    }
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            Canvas(Modifier.fillMaxSize()) {
-                widthPx = size.width.toInt().coerceAtLeast(1)
-                val trackH = 40.dp.toPx()
-                val top = (size.height - trackH) / 2
-                val gap = 6.dp.toPx()
-                val handleX = size.width * value
-                val r = CornerRadius(12.dp.toPx())
-                drawRoundRect(c.primary, Offset(0f, top), Size((handleX - gap).coerceAtLeast(24.dp.toPx()), trackH), r)
-                if (handleX + gap < size.width) {
-                    drawRoundRect(c.secondaryContainer, Offset(handleX + gap, top),
-                        Size(size.width - handleX - gap, trackH), r)
+            .drawBehind { drawRect(c.primary, size = Size(size.width * value, size.height)) }
+            .pointerInput(Unit) {
+                detectTapGestures {
+                    value = (it.x / size.width).coerceIn(0f, 1f)
+                    service.setBrightness(value, save = true)
                 }
-                drawRoundRect(c.primary, Offset(handleX - 2.dp.toPx(), 0f), Size(4.dp.toPx(), size.height),
-                    CornerRadius(2.dp.toPx()))
             }
-            Icon(PanelIcons.Sun, null, tint = c.onPrimary, modifier = Modifier.padding(start = 10.dp).size(18.dp))
-        }
-    }
-}
-
-// ---- Windows tab -------------------------------------------------------------------------------
-
-@Composable
-private fun WindowsTab(service: GamePanelService, favorites: List<String>) {
-    val c = MaterialTheme.colorScheme
-    var small by remember { mutableStateOf(service.floatingStartsSmall) }
-    Text(stringResource(R.string.game_panel_windows_title), fontSize = 22.sp, fontWeight = FontWeight.SemiBold,
-        color = c.onSurface)
-    Text(stringResource(R.string.game_panel_windows_hint), fontSize = 13.sp, color = c.onSurfaceVariant)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        SizeChip(R.string.game_panel_window_large, !small) {
-            small = false
-            service.floatingStartsSmall = false
-        }
-        SizeChip(R.string.game_panel_window_corner, small) {
-            small = true
-            service.floatingStartsSmall = true
-        }
-    }
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(24.dp))
-            .background(c.surfaceContainer)
-            .padding(horizontal = 6.dp, vertical = 14.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-    ) {
-        val cells: List<String?> = favorites + listOf(null)
-        cells.chunked(4).forEach { row ->
-            Row {
-                row.forEach { pkg ->
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.TopCenter) {
-                        if (pkg == null) AddCell(service::openSettings) else AppCell(service, pkg)
-                    }
+            .pointerInput(Unit) {
+                detectHorizontalDragGestures(
+                    onDragEnd = { service.setBrightness(value, save = true) },
+                    onDragCancel = { service.setBrightness(value, save = true) },
+                ) { change, amount ->
+                    change.consume()
+                    value = (value + amount / size.width).coerceIn(0f, 1f)
+                    service.setBrightness(value, save = false)
                 }
-                repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-            }
-        }
+            },
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        Icon(
+            PanelIcons.Sun, stringResource(R.string.game_panel_brightness_level),
+            Modifier.padding(start = 12.dp).size(18.dp), if (covered) c.onPrimary else c.onSurfaceVariant,
+        )
     }
 }
 
-@Composable
-private fun AppCell(service: GamePanelService, pkg: String) {
-    val c = MaterialTheme.colorScheme
-    val icon = remember(pkg) { service.appIcon(pkg) }
-    val label = remember(pkg) { service.appLabel(pkg) }
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button) { service.launchFloating(pkg) }
-            .padding(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        AppIcon(icon, 56.dp)
-        Text(label, fontSize = 12.sp, color = c.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center, modifier = Modifier.width(72.dp))
-    }
-}
+// ---- Apps --------------------------------------------------------------------------------------
 
+/** Apps that open over the game, always one tap away: down the edge, or along the bottom. */
 @Composable
-private fun AddCell(onClick: () -> Unit) {
+private fun AppRail(service: GamePanelService, vertical: Boolean, onAdd: () -> Unit) {
     val c = MaterialTheme.colorScheme
-    Column(
-        modifier = Modifier
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(role = Role.Button, onClick = onClick)
-            .padding(4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        Box(
-            modifier = Modifier.size(56.dp).clip(RoundedCornerShape(16.dp)).background(c.primaryContainer),
-            contentAlignment = Alignment.Center,
+    val apps by service.favorites.collectAsState()
+    val scroll = rememberScrollState()
+    if (vertical) {
+        Column(
+            Modifier.width(68.dp).fillMaxHeight().background(c.surfaceContainer).verticalScroll(scroll)
+                .padding(vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Icon(PanelIcons.Add, null, tint = c.onPrimaryContainer)
+            apps.forEach { RailApp(service, it) }
+            AddApp(onAdd)
         }
-        Text(stringResource(R.string.game_panel_add), fontSize = 12.sp, color = c.onSurfaceVariant)
-    }
-}
-
-/** Material filter chip: tonal with a check when selected, outlined otherwise. */
-@Composable
-private fun SizeChip(@StringRes label: Int, selected: Boolean, onClick: () -> Unit) {
-    val c = MaterialTheme.colorScheme
-    val shape = RoundedCornerShape(8.dp)
-    Row(
-        modifier = Modifier
-            .height(32.dp)
-            .clip(shape)
-            .then(if (selected) Modifier.background(c.secondaryContainer) else Modifier.border(1.dp, c.outline, shape))
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp),
-    ) {
-        if (selected) Icon(PanelIcons.Check, null, tint = c.onSecondaryContainer, modifier = Modifier.size(16.dp))
-        Text(stringResource(label), fontSize = 13.sp, fontWeight = FontWeight.Medium,
-            color = if (selected) c.onSecondaryContainer else c.onSurfaceVariant)
-    }
-}
-
-@Composable
-private fun AppIcon(drawable: Drawable?, size: Dp) {
-    val px = with(LocalDensity.current) { size.roundToPx() }
-    val bitmap = remember(drawable, px) { drawable?.toBitmap(px, px)?.asImageBitmap() }
-    if (bitmap != null) {
-        Image(bitmap, contentDescription = null, modifier = Modifier.size(size).clip(CircleShape))
     } else {
-        Box(Modifier.size(size).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceContainerHighest))
-    }
-}
-
-// ---- Floating window caption -------------------------------------------------------------------
-
-/** Small pill on a floating window: shrink it to the corner and back, or close it. */
-@Composable
-fun WindowCaption(mini: StateFlow<Boolean>, theme: PanelTheme, onToggle: () -> Unit, onClose: () -> Unit) {
-    val small by mini.collectAsState()
-    PanelMaterial(theme) {
-        val c = MaterialTheme.colorScheme
         Row(
-            modifier = Modifier.fillMaxSize().clip(CircleShape).background(c.surfaceContainerHighest),
-            verticalAlignment = Alignment.CenterVertically,
+            Modifier.fillMaxWidth().background(c.surfaceContainer).horizontalScroll(scroll)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Box(
-                modifier = Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button, onClick = onToggle),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    if (small) PanelIcons.Grow else PanelIcons.Shrink,
-                    stringResource(if (small) R.string.game_panel_caption_grow else R.string.game_panel_caption_shrink),
-                    tint = c.onSurface,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
-            Box(Modifier.width(1.dp).height(14.dp).background(c.outlineVariant))
-            Box(
-                modifier = Modifier.weight(1f).fillMaxHeight().clickable(role = Role.Button, onClick = onClose),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(PanelIcons.Close, stringResource(R.string.game_panel_caption_close), tint = c.onSurface,
-                    modifier = Modifier.size(16.dp))
-            }
+            apps.forEach { RailApp(service, it) }
+            AddApp(onAdd)
         }
     }
 }
 
-// ---- Drawing helpers ---------------------------------------------------------------------------
-
-/** Material's nine-lobed "cookie" shape. */
-private val CookieShape = GenericShape { size, _ ->
-    val r = size.minDimension / 2
-    val cx = size.width / 2
-    val cy = size.height / 2
-    val amp = 0.07f
-    for (i in 0..180) {
-        val t = 2 * PI * i / 180
-        val rr = r * (1 - amp) * (1 + amp * cos(9 * t)).toFloat()
-        val x = cx + rr * cos(t).toFloat()
-        val y = cy + rr * sin(t).toFloat()
-        if (i == 0) moveTo(x, y) else lineTo(x, y)
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun RailApp(service: GamePanelService, pkg: String) {
+    val haptics = LocalHapticFeedback.current
+    val name = remember(pkg) { service.shelf.label(pkg) }
+    val at = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    val centre = {
+        at[0]?.takeIf { it.isAttached }?.let {
+            val p = it.positionInWindow()
+            PointF(p.x + it.size.width / 2f, p.y + it.size.height / 2f)
+        }
     }
-    close()
+    AppIcon(
+        service.shelf, pkg,
+        Modifier
+            .onPlaced { at[0] = it }
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                role = Role.Button,
+                onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    service.launchFloating(pkg, centre(), small = true)
+                },
+                onClick = { service.launchFloating(pkg, centre()) },
+            )
+            .semantics { contentDescription = name },
+    )
 }
 
 @Composable
-private fun Sparkline(values: List<Int>, color: Color, modifier: Modifier) {
-    Canvas(modifier) {
-        if (values.size < 2) return@Canvas
-        val lo = (values.min() - 5).toFloat()
-        val hi = (values.max() + 2).toFloat()
-        val step = size.width / (values.size - 1)
-        val path = Path()
-        values.forEachIndexed { i, v ->
-            val x = i * step
-            val y = size.height - (v - lo) / (hi - lo) * size.height
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        drawPath(path, color, style = Stroke(2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
+private fun AddApp(onClick: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Box(
+        Modifier.size(48.dp).padding(3.dp).clip(CircleShape).border(1.5.dp, c.outlineVariant, CircleShape)
+            .clickable(role = Role.Button, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(PanelIcons.Add, stringResource(R.string.game_panel_add), Modifier.size(20.dp), c.onSurfaceVariant)
     }
 }
 
-/** Expressive wavy progress: a wave up to [fraction], then a flat track and an end dot. */
 @Composable
-private fun WavyProgress(fraction: Float, color: Color, track: Color, modifier: Modifier) {
-    Canvas(modifier) {
-        val sw = 4.dp.toPx()
-        val mid = size.height / 2
-        val end = size.width * fraction.coerceIn(0f, 1f)
-        val amp = 3.dp.toPx()
-        val wave = 4.5.dp.toPx()
-        val step = 2.dp.toPx()
-        val path = Path().apply { moveTo(sw / 2, mid) }
-        var x = sw / 2
-        while (x < end - sw) {
-            x = (x + step).coerceAtMost(end - sw)
-            path.lineTo(x, mid + amp * sin(x / wave))
+private fun AppIcon(shelf: AppShelf, pkg: String, modifier: Modifier = Modifier, size: Dp = 48.dp) {
+    val icon by remember(pkg) { shelf.icon(pkg) }.collectAsState()
+    val bitmap = icon
+    if (bitmap != null) Image(bitmap, null, modifier.size(size))
+    else Box(modifier.size(size).padding(3.dp).background(MaterialTheme.colorScheme.surfaceContainerHighest, CircleShape))
+}
+
+/** Picks the panel's apps without leaving the game: tap to add or remove. */
+@Composable
+private fun AppPicker(service: GamePanelService, modifier: Modifier, onDone: () -> Unit) {
+    val c = MaterialTheme.colorScheme
+    val chosen by service.favorites.collectAsState()
+    val apps by produceState(emptyList<String>()) {
+        value = withContext(Dispatchers.IO) { service.launchableApps() }
+    }
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(stringResource(R.string.game_panel_pick_title), fontSize = 17.sp, lineHeight = 21.sp,
+                    fontWeight = FontWeight.SemiBold, color = c.onSurface)
+                Text(stringResource(R.string.game_panel_pick_hint), fontSize = 12.sp, lineHeight = 15.sp,
+                    color = c.onSurfaceVariant)
+            }
+            Box(
+                Modifier.padding(start = 10.dp).height(38.dp).clip(CircleShape).background(c.primary)
+                    .clickable(role = Role.Button, onClick = onDone).padding(horizontal = 18.dp),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(stringResource(R.string.game_panel_pick_done), fontSize = 14.sp,
+                    fontWeight = FontWeight.SemiBold, color = c.onPrimary)
+            }
         }
-        drawPath(path, color, style = Stroke(sw, cap = StrokeCap.Round))
-        if (end + 6.dp.toPx() < size.width - sw / 2) {
-            drawLine(track, Offset(end + 6.dp.toPx(), mid), Offset(size.width - sw / 2, mid), sw, StrokeCap.Round)
+        LazyVerticalGrid(
+            GridCells.Adaptive(66.dp),
+            Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            items(apps, key = { it }) { pkg ->
+                PickApp(service, pkg, pkg in chosen) { service.setFavorite(pkg, it) }
+            }
         }
-        drawCircle(color, sw / 2, Offset(size.width - sw / 2, mid))
+    }
+}
+
+@Composable
+private fun PickApp(service: GamePanelService, pkg: String, on: Boolean, onChange: (Boolean) -> Unit) {
+    val c = MaterialTheme.colorScheme
+    Column(
+        Modifier.clip(RoundedCornerShape(16.dp)).clickable(role = Role.Checkbox) { onChange(!on) }.padding(4.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        Box {
+            AppIcon(service.shelf, pkg)
+            if (on) {
+                Box(
+                    Modifier.align(Alignment.TopEnd).size(19.dp).clip(CircleShape).background(c.surface).padding(1.5.dp)
+                        .clip(CircleShape).background(c.primary),
+                    contentAlignment = Alignment.Center,
+                ) { Icon(PanelIcons.Check, null, Modifier.size(11.dp), c.onPrimary) }
+            }
+        }
+        Text(
+            remember(pkg) { service.shelf.label(pkg) }, Modifier.fillMaxWidth().padding(top = 4.dp), fontSize = 11.sp,
+            lineHeight = 13.sp, color = if (on) c.onSurface else c.onSurfaceVariant, maxLines = 1,
+            overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
+        )
     }
 }
 
 @Composable
 private fun duration(ms: Long): String {
     val minutes = (ms / 60_000).toInt()
-    return if (minutes >= 60) {
-        stringResource(R.string.game_panel_hours_minutes, minutes / 60, minutes % 60)
-    } else {
-        stringResource(R.string.game_panel_minutes, minutes)
-    }
+    return if (minutes >= 60) stringResource(R.string.game_panel_hours_minutes, minutes / 60, minutes % 60)
+    else stringResource(R.string.game_panel_minutes, minutes)
 }
 
 // ---- Icons -------------------------------------------------------------------------------------
 
 private object PanelIcons {
-    val Chart = icon("M4 20h16M7 16v-5M12 16V6M17 16v-8")
-    val Tiles = icon("M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z")
-    val Window = icon("M4 6h16v12H4zM13 8h5v4h-5z")
-    val Gear = icon(
-        "M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM19 12l2-1-1-3-2 .4-1.5-1.5.4-2-3-1-1 2h-2l-1-2-3 1 .4 2L6 7.4 4 7 " +
-            "3 10l2 1v2l-2 1 1 3 2-.4 1.5 1.5-.4 2 3 1 1-2h2l1 2 3-1-.4-2 1.5-1.5 2 .4 1-3-2-1z",
-    )
+    val Sliders = icon("M4 7h9M17 7h3M4 17h3M11 17h9M13 7a2 2 0 1 0 4 0 2 2 0 0 0-4 0zM7 17a2 2 0 1 0 4 0 2 2 0 0 0-4 0z")
     val Moon = icon("M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z")
     val Sun = icon(
         "M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M4 12H2M22 12h-2M5 5l1.5 1.5M17.5 17.5 19 19M5 19" +
@@ -853,13 +747,9 @@ private object PanelIcons {
     val Scale = icon("M12 4v16M5 8h14M5 8l-3 6h6zM19 8l-3 6h6z")
     val Flame = icon("M12 3c3 4 6 6 6 11a6 6 0 0 1-12 0c0-3 2-5 3-7 1 2 2 3 3 3 0-3-1-5 0-7z")
     val Add = icon("M12 5v14M5 12h14")
-    val Check = icon("M5 12l5 5 9-10")
-    val Chevron = icon("M9 6l6 6-6 6")
-    val Close = icon("M6 6l12 12M18 6L6 18")
-    val Shrink = icon("M14 10l6-6M14 10h5M14 10V5M10 14l-6 6M10 14H5M10 14v5")
-    val Grow = icon("M20 4l-6 6M20 4h-5M20 4v5M4 20l6-6M4 20h5M4 20v-5")
+    val Check = icon("M5 12l5 5 9-10", 3.2f)
 
-    private fun icon(path: String): ImageVector =
+    private fun icon(path: String, width: Float = 1.8f): ImageVector =
         ImageVector.Builder(
             defaultWidth = 24.dp,
             defaultHeight = 24.dp,
@@ -869,7 +759,7 @@ private object PanelIcons {
             addPath(
                 addPathNodes(path),
                 stroke = SolidColor(Color.White),
-                strokeLineWidth = 2f,
+                strokeLineWidth = width,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round,
             )

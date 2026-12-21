@@ -74,16 +74,32 @@ class GamePanelPrefs private constructor(private val context: Context) {
     fun isInstalled(packageName: String): Boolean =
         context.packageManager.getLaunchIntentForPackage(packageName) != null
 
-    /** Floating windows need freeform support; the system app can switch it on itself. */
-    fun ensureFreeformSupport() {
-        val resolver = context.contentResolver
+    /** Where a window was last left: x and y as fractions of the free room, then its scale. */
+    fun floatPlace(landscape: Boolean): FloatArray? =
+        prefs.getString(floatPlaceKey(landscape), null)?.split(',')?.mapNotNull { it.toFloatOrNull() }
+            ?.takeIf { it.size == 3 }?.toFloatArray()
+
+    fun saveFloatPlace(landscape: Boolean, place: FloatArray) =
+        prefs.edit().putString(floatPlaceKey(landscape), place.joinToString(",")).apply()
+
+    private fun floatPlaceKey(landscape: Boolean) = KEY_FLOAT_PLACE + if (landscape) "land" else "port"
+
+    fun observe(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+
+    fun stopObserving(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+
+    /**
+     * Earlier versions switched on freeform windows for the whole system. Floating apps have their
+     * own display now, so the two settings go back to their defaults once.
+     */
+    private fun undoFreeformSettings() {
+        if (prefs.getBoolean(KEY_FREEFORM_UNDONE, false)) return
         runCatching {
-            if (Settings.Global.getInt(resolver, FREEFORM_SETTING, 0) != 1) {
-                Settings.Global.putInt(resolver, FREEFORM_SETTING, 1)
-            }
-            if (Settings.Global.getInt(resolver, FORCE_RESIZABLE_SETTING, 0) != 1) {
-                Settings.Global.putInt(resolver, FORCE_RESIZABLE_SETTING, 1)
-            }
+            Settings.Global.putInt(context.contentResolver, "enable_freeform_support", 0)
+            Settings.Global.putInt(context.contentResolver, "force_resizable_activities", 0)
+            prefs.edit().putBoolean(KEY_FREEFORM_UNDONE, true).apply()
         }
     }
 
@@ -92,7 +108,7 @@ class GamePanelPrefs private constructor(private val context: Context) {
     }
 
     private fun startService() {
-        ensureFreeformSupport()
+        undoFreeformSettings()
         context.startServiceAsUser(Intent(context, GamePanelService::class.java), UserHandle.CURRENT)
     }
 
@@ -108,9 +124,8 @@ class GamePanelPrefs private constructor(private val context: Context) {
         private const val KEY_KNOWN_GAMES = "game_panel_known_games"
         private const val KEY_THEME = "game_panel_theme"
         private const val KEY_FLOAT_SMALL = "game_panel_float_small"
-
-        private const val FREEFORM_SETTING = "enable_freeform_support"
-        private const val FORCE_RESIZABLE_SETTING = "force_resizable_activities"
+        private const val KEY_FLOAT_PLACE = "game_panel_float_place_"
+        private const val KEY_FREEFORM_UNDONE = "game_panel_freeform_undone"
 
         private val DEFAULT_FAVORITES = listOf(
             "com.zhiliaoapp.musically", // TikTok

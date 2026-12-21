@@ -60,6 +60,7 @@ fun GamePanelScreen(onBackPressed: () -> Unit) {
     var onRight by remember { mutableStateOf(prefs.handleOnRight) }
     var favorites by remember { mutableStateOf(prefs.favorites) }
     var theme by remember { mutableStateOf(prefs.theme) }
+    var startSmall by remember { mutableStateOf(prefs.floatingStartsSmall) }
 
     val apps by produceState(emptyList<LaunchableApp>()) {
         value = withContext(Dispatchers.IO) {
@@ -126,6 +127,18 @@ fun GamePanelScreen(onBackPressed: () -> Unit) {
 
             if (apps.isNotEmpty()) {
                 ExpressiveGroup(title = stringResource(R.string.game_panel_apps)) {
+                    item {
+                        ExpressiveSwitchRow(
+                            titleText = stringResource(R.string.game_panel_start_small),
+                            summaryText = stringResource(R.string.game_panel_start_small_summary),
+                            isChecked = startSmall,
+                            isEnabled = enabled,
+                            onChange = {
+                                startSmall = it
+                                prefs.floatingStartsSmall = it
+                            },
+                        )
+                    }
                     apps.forEach { app ->
                         item {
                             ExpressiveSwitchRow(
@@ -150,6 +163,7 @@ fun GamePanelScreen(onBackPressed: () -> Unit) {
                 }
             }
 
+            ExpressiveFooter(stringResource(R.string.game_panel_gestures))
             ExpressiveFooter(stringResource(R.string.game_panel_footer))
         }
     }

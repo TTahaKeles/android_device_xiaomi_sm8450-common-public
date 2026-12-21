@@ -15,17 +15,21 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.content.res.Configuration
 import android.graphics.PixelFormat
-import android.graphics.Rect
+import android.graphics.PointF
+import android.hardware.display.DisplayManager
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
 import android.os.UserHandle
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
-import androidx.compose.runtime.Composable
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.LifecycleService
@@ -36,6 +40,7 @@ import androidx.savedstate.SavedStateRegistryController
 import androidx.savedstate.SavedStateRegistryOwner
 import androidx.savedstate.setViewTreeSavedStateRegistryOwner
 import com.android.internal.util.ScreenshotHelper
+import com.android.settingslib.display.BrightnessUtils
 import java.util.Calendar
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -43,13 +48,16 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import org.lineageos.settings.gamepanel.ui.GamePanelHandle
+import org.lineageos.settings.gamepanel.ui.AppShelf
+import org.lineageos.settings.gamepanel.ui.EdgeHandle
 import org.lineageos.settings.gamepanel.ui.GamePanelOverlay
-import org.lineageos.settings.gamepanel.ui.WindowCaption
+import org.lineageos.settings.gamepanel.ui.PanelMotion
+import org.lineageos.settings.gamepanel.ui.PanelTheme
 import org.lineageos.settings.perfmon.PerfMonHardwareMonitors
 import org.lineageos.settings.perfmon.PerfMonUtils
 import org.lineageos.settings.thermal.ThermalUtils
 import org.lineageos.settings.utils.Logging
+import org.lineageos.settings.utils.dlog
 
 /** Live readings shown on the panel. */
 data class GameStats(
@@ -81,9 +89,11 @@ data class GameToggles(
 data class PlayTime(val pkg: String, val weekMs: Long, val lastUsed: Long)
 
 /**
- * Shows an edge handle while a game is in front. Swiping it in opens the game panel with live
- * stats, play modes, tools and shortcut apps that open as floating windows over the game. A
- * floating window carries a small caption that shrinks it to the top-right corner and back.
+ * Shows an edge handle while a game is in front. Pulling it in brings the game panel with the
+ * finger: live stats, play modes, tools and apps that open as [FloatingApp] windows over the game.
+ *
+ * The panel is built once, shortly after the game comes to the front, and then only shown and
+ * hidden. Opening it costs no layout work while the game is running.
  */
 class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
 
@@ -96,11 +106,10 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var handleView: ComposeView? = null
+    private var handleView: EdgeHandle? = null
     private var handleParams: WindowManager.LayoutParams? = null
     private var panelView: ComposeView? = null
-    private var captionView: ComposeView? = null
-    private var captionParams: WindowManager.LayoutParams? = null
+    private val floats = mutableListOf<FloatingApp>()
 
     val gamePackage = MutableStateFlow("")
     val stats = MutableStateFlow(GameStats())
@@ -108,23 +117,44 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
     val mode = MutableStateFlow(PlayMode.FIELD)
     val playTime = MutableStateFlow<List<PlayTime>>(emptyList())
     val panelOpen = MutableStateFlow(false)
-    val floatingMini = MutableStateFlow(false)
+    lateinit var favorites: MutableStateFlow<List<String>>
+        private set
+    lateinit var theme: MutableStateFlow<PanelTheme>
+        private set
+    lateinit var shelf: AppShelf
+        private set
+
+    val motion = PanelMotion()
 
     private var statsJob: Job? = null
-    private var floatJob: Job? = null
-    private var floatingTaskId = -1
     private var screenOn = true
 
     private val taskListener = object : TaskStackListener() {
         override fun onTaskStackChanged() {
-            mainHandler.post(::onTopTaskChanged)
+            mainHandler.post(::onTasksChanged)
+        }
+
+        // A crashed app's task goes away some time after the last stack change.
+        override fun onTaskRemoved(taskId: Int) {
+            mainHandler.post(::onTasksChanged)
         }
     }
 
     private val screenReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
             screenOn = intent.action == Intent.ACTION_SCREEN_ON
-            if (!screenOn) closePanel()
+            floats.forEach { it.setScreenOn(screenOn) }
+            if (!screenOn) hidePanel()
+            updateHandle()
+        }
+    }
+
+    private val prefsListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        favorites.value = prefs.favorites
+        if (theme.value != prefs.theme) theme.value = prefs.theme
+        if (handleView?.onRight?.let { it != prefs.handleOnRight } == true) {
+            removeHandle()
+            removePanel()
             updateHandle()
         }
     }
@@ -134,7 +164,12 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
         savedStateRegistryController.performRestore(null)
         windowManager = getSystemService(WindowManager::class.java)
         prefs = GamePanelPrefs.getInstance(this)
+        favorites = MutableStateFlow(prefs.favorites)
+        theme = MutableStateFlow(prefs.theme)
+        shelf = AppShelf(this, lifecycleScope)
+        prefs.observe(prefsListener)
         runCatching { ActivityTaskManager.getService().registerTaskStackListener(taskListener) }
+            .onFailure { Logging.e(TAG, "no task listener", it) }
         registerReceiver(
             screenReceiver,
             IntentFilter().apply {
@@ -143,7 +178,7 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
             },
             Context.RECEIVER_NOT_EXPORTED,
         )
-        onTopTaskChanged()
+        onTasksChanged()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -157,11 +192,13 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
 
     override fun onDestroy() {
         if (brightnessLockedBefore != null) toggleBrightnessLock()
+        prefs.stopObserving(prefsListener)
         runCatching { ActivityTaskManager.getService().unregisterTaskStackListener(taskListener) }
         runCatching { unregisterReceiver(screenReceiver) }
-        removePanelWindow()
+        mainHandler.removeCallbacksAndMessages(null)
+        floats.toList().forEach { it.destroy() }
+        removePanel()
         removeHandle()
-        removeCaption()
         super.onDestroy()
     }
 
@@ -175,27 +212,54 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
 
     // ---- Game detection ------------------------------------------------------------------------
 
-    private fun onTopTaskChanged() {
-        val task = runCatching { ActivityTaskManager.getService().focusedRootTaskInfo }.getOrNull()
-        val pkg = task?.topActivity?.packageName.orEmpty()
-        val floating = task?.configuration?.windowConfiguration?.windowingMode ==
-            WindowConfiguration.WINDOWING_MODE_FREEFORM
-        when {
-            prefs.isGame(pkg) -> {
-                prefs.rememberGame(pkg)
-                if (gamePackage.value != pkg) mode.value = modeFor(pkg)
-                gamePackage.value = pkg
+    private fun onTasksChanged() {
+        floats.toList().forEach { it.onTasksChanged() }
+        val pkg = topPackage()
+        dlog(TAG, "in front: $pkg")
+        if (pkg == null) return
+        if (prefs.isGame(pkg)) {
+            prefs.rememberGame(pkg)
+            if (gamePackage.value != pkg) {
+                Logging.d(TAG, "game in front: $pkg")
+                mode.value = modeFor(pkg)
             }
-            // An app opened from the panel floats over the game: the game is still on screen.
-            floating && gamePackage.value.isNotEmpty() -> Unit
-            pkg.isNotEmpty() && pkg != packageName -> {
-                gamePackage.value = ""
-                closePanel()
-                if (brightnessLockedBefore != null) toggleBrightnessLock()
-            }
+            gamePackage.value = pkg
+            mainHandler.removeCallbacks(preparePanel)
+            mainHandler.postDelayed(preparePanel, PREPARE_DELAY_MS)
+        } else if (pkg != packageName) {
+            gamePackage.value = ""
+            hidePanel()
+            mainHandler.removeCallbacks(preparePanel)
+            removePanel()
+            if (brightnessLockedBefore != null) toggleBrightnessLock()
         }
         updateHandle()
     }
+
+    /** The app in front on the phone's own screen; floating apps live on displays of their own. */
+    private fun topPackage(): String? = runCatching {
+        ActivityTaskManager.getService().getAllRootTaskInfosOnDisplay(Display.DEFAULT_DISPLAY)
+            .firstOrNull {
+                it.visible && it.topActivity != null &&
+                    it.configuration.windowConfiguration.windowingMode != WindowConfiguration.WINDOWING_MODE_PINNED
+            }?.topActivity?.packageName
+    }.onFailure { Logging.e(TAG, "reading the tasks failed", it) }.getOrNull()
+
+    fun setFavorite(pkg: String, on: Boolean) {
+        val list = if (on) favorites.value + pkg else favorites.value - pkg
+        favorites.value = list.distinct()
+        prefs.favorites = favorites.value
+    }
+
+    /** Launcher apps that can float over the game, games excluded. */
+    fun launchableApps(): List<String> =
+        packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER), 0,
+        )
+            .map { it.activityInfo.packageName }
+            .distinct()
+            .filter { it != packageName && !prefs.isGame(it) }
+            .sortedBy { shelf.label(it).lowercase() }
 
     private fun modeFor(pkg: String): PlayMode {
         val state = ThermalUtils.getInstance(this).getStateForPackage(pkg)
@@ -204,30 +268,49 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
 
     // ---- Edge handle ---------------------------------------------------------------------------
 
+    private val handleListener = object : EdgeHandle.Listener {
+        override fun onPullStart() = showPanel()
+
+        override fun onPull(distance: Float) = motion.follow(distance / motion.travel)
+
+        override fun onPullEnd(velocity: Float) {
+            val quick = dp(QUICK_PULL_DP)
+            if (velocity > quick || velocity > -quick && motion.progress > PULL_OPENS) openPanel(velocity)
+            else closePanel(velocity)
+        }
+
+        override fun onTap() {
+            showPanel()
+            openPanel()
+        }
+
+        override fun onMoveBy(dy: Float) = moveHandleBy(dy)
+        override fun onMoveEnd() = saveHandlePosition()
+    }
+
     private fun updateHandle() {
-        val show = screenOn && gamePackage.value.isNotEmpty() && !panelOpen.value
+        val show = screenOn && gamePackage.value.isNotEmpty()
         if (show && handleView == null) addHandle() else if (!show && handleView != null) removeHandle()
     }
 
     private fun addHandle() {
-        val params = overlayParams(dp(HANDLE_TOUCH_WIDTH_DP), dp(HANDLE_HEIGHT_DP), "GamePanelHandle")
+        val params = overlayParams(
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            dp(EdgeHandle.WIDTH_DP), dp(EdgeHandle.HEIGHT_DP), "GamePanelHandle",
+        )
         positionHandle(params)
-        handleParams = params
-        handleView = composeView {
-            GamePanelHandle(
-                onRight = prefs.handleOnRight,
-                onOpen = ::openPanel,
-                onMoveBy = ::moveHandleBy,
-                onMoveEnd = ::saveHandlePosition,
-            )
-        }
-        runCatching { windowManager.addView(handleView, params) }
-            .onFailure { Logging.e(TAG, "addView handle failed", it); handleView = null }
+        val view = EdgeHandle(this, prefs.handleOnRight, handleListener)
+        runCatching { windowManager.addView(view, params) }
+            .onSuccess {
+                handleView = view
+                handleParams = params
+            }
+            .onFailure { Logging.e(TAG, "addView handle failed", it) }
     }
 
     private fun positionHandle(params: WindowManager.LayoutParams) {
         val bounds = windowManager.currentWindowMetrics.bounds
-        params.gravity = Gravity.TOP or if (prefs.handleOnRight) Gravity.END else Gravity.START
+        params.gravity = Gravity.TOP or if (prefs.handleOnRight) Gravity.RIGHT else Gravity.LEFT
         params.x = 0
         params.y = ((bounds.height() - params.height) * prefs.handleY).toInt()
     }
@@ -246,59 +329,79 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
     }
 
     private fun removeHandle() {
-        handleView?.let {
-            it.disposeComposition()
-            runCatching { windowManager.removeViewImmediate(it) }
-        }
+        handleView?.let { runCatching { windowManager.removeViewImmediate(it) } }
         handleView = null
         handleParams = null
     }
 
     // ---- Panel ---------------------------------------------------------------------------------
 
-    fun openPanel() {
-        if (panelView != null || gamePackage.value.isEmpty()) return
-        refreshToggles()
-        mode.value = modeFor(gamePackage.value)
-        panelOpen.value = true
-        removeHandle()
+    /** Builds the panel out of sight, once the game has had its first moments to itself. */
+    private val preparePanel = Runnable { if (gamePackage.value.isNotEmpty()) buildPanel() }
+
+    private fun buildPanel() {
+        if (panelView != null) return
+        val view = ComposeView(this).apply {
+            setViewTreeLifecycleOwner(this@GamePanelService)
+            setViewTreeSavedStateRegistryOwner(this@GamePanelService)
+            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
+            visibility = View.GONE
+            setContent { GamePanelOverlay(this@GamePanelService, fromRight = prefs.handleOnRight) }
+        }
+        // One layer above the floating apps, so the panel always comes out on top of them.
         val params = overlayParams(
+            WindowManager.LayoutParams.TYPE_SYSTEM_ALERT,
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             "GamePanel",
         )
-        panelView = composeView {
-            GamePanelOverlay(
-                service = this,
-                fromRight = prefs.handleOnRight,
-                favorites = prefs.favorites,
-                onDismissed = ::removePanelWindow,
-            )
-        }
-        runCatching { windowManager.addView(panelView, params) }
-            .onFailure {
-                Logging.e(TAG, "addView panel failed", it)
-                panelView = null
-                panelOpen.value = false
-            }
+        runCatching { windowManager.addView(view, params) }
+            .onSuccess { panelView = view }
+            .onFailure { Logging.e(TAG, "addView panel failed", it) }
+        favorites.value.forEach(shelf::icon)
+    }
+
+    /** Puts the panel on screen at its current position, which is just outside the edge. */
+    private fun showPanel() {
+        if (gamePackage.value.isEmpty()) return
+        buildPanel()
+        refreshToggles()
+        mode.value = modeFor(gamePackage.value)
+        motion.follow(motion.progress)
+        panelView?.visibility = View.VISIBLE
+        handleView?.animate()?.alpha(0f)?.setDuration(100)?.start()
+        panelOpen.value = true
         startStats()
         loadPlayTime()
     }
 
-    /** Starts the close animation; the window goes away in [removePanelWindow] when it ends. */
-    fun closePanel() {
+    private fun openPanel(velocity: Float = 0f) {
+        if (panelView == null) return
+        handleView?.visibility = View.GONE
+        motion.settle(lifecycleScope, true, velocity)
+    }
+
+    /** Lets the panel slide out; [velocity] is the speed towards open, in pixels per second. */
+    fun closePanel(velocity: Float = 0f) {
+        if (panelView?.visibility != View.VISIBLE) return
+        motion.settle(lifecycleScope, false, velocity, ::hidePanel)
+    }
+
+    private fun hidePanel() {
+        statsJob?.cancel()
+        statsJob = null
+        motion.follow(0f)
+        panelView?.visibility = View.GONE
+        handleView?.wake()
         panelOpen.value = false
     }
 
-    private fun removePanelWindow() {
-        statsJob?.cancel()
-        statsJob = null
+    private fun removePanel() {
         panelView?.let {
             it.disposeComposition()
             runCatching { windowManager.removeViewImmediate(it) }
         }
         panelView = null
-        updateHandle()
     }
 
     fun openSettings() {
@@ -306,6 +409,8 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
         runCatching {
             startActivityAsUser(
                 Intent(this, GamePanelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                // Without this it opens on the focused display, which may be a floating app's.
+                ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY).toBundle(),
                 UserHandle.CURRENT,
             )
         }
@@ -415,26 +520,30 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
         refreshToggles()
     }
 
-    /** Screen brightness as 0..1, through the same setting the brightness slider uses. */
-    fun brightness(): Float = Settings.System.getInt(
-        contentResolver, Settings.System.SCREEN_BRIGHTNESS, 128,
-    ) / 255f
-
-    fun setBrightness(value: Float) {
-        Settings.System.putInt(
-            contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE,
-            Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL,
+    /** Brightness slider position 0..1, on the same curve as the system's own slider. */
+    fun brightness(): Float {
+        val info = display()?.brightnessInfo ?: return 0.5f
+        val gamma = BrightnessUtils.convertLinearToGammaFloat(
+            info.brightness, info.brightnessMinimum, info.brightnessMaximum,
         )
-        Settings.System.putInt(
-            contentResolver, Settings.System.SCREEN_BRIGHTNESS, (value * 255).toInt().coerceIn(1, 255),
-        )
+        return gamma.toFloat() / BrightnessUtils.GAMMA_SPACE_MAX
     }
 
-    val theme get() = prefs.theme
+    /** While the slider moves only the backlight follows; [save] stores the final value. */
+    fun setBrightness(value: Float, save: Boolean) {
+        val info = display()?.brightnessInfo ?: return
+        val linear = BrightnessUtils.convertGammaToLinearFloat(
+            (value * BrightnessUtils.GAMMA_SPACE_MAX).toInt(), info.brightnessMinimum, info.brightnessMaximum,
+        )
+        val dm = getSystemService(DisplayManager::class.java)
+        runCatching {
+            if (save) dm.setBrightness(Display.DEFAULT_DISPLAY, linear)
+            else dm.setTemporaryBrightness(Display.DEFAULT_DISPLAY, linear)
+        }.onFailure { Logging.e(TAG, "brightness failed", it) }
+    }
 
-    var floatingStartsSmall: Boolean
-        get() = prefs.floatingStartsSmall
-        set(value) { prefs.floatingStartsSmall = value }
+    private fun display(): Display? =
+        getSystemService(DisplayManager::class.java).getDisplay(Display.DEFAULT_DISPLAY)
 
     fun toggleFpsHud() {
         val perfMon = PerfMonUtils.getInstance(this)
@@ -456,181 +565,55 @@ class GamePanelService : LifecycleService(), SavedStateRegistryOwner {
 
     // ---- Floating apps -------------------------------------------------------------------------
 
-    /** Opens [pkg] as a floating window beside the game, sized for portrait video. */
-    fun launchFloating(pkg: String) {
-        val intent = packageManager.getLaunchIntentForPackage(pkg) ?: return
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        prefs.ensureFreeformSupport()
-        val options = ActivityOptions.makeBasic().apply {
-            setLaunchWindowingMode(WindowConfiguration.WINDOWING_MODE_FREEFORM)
-            setLaunchBounds(if (prefs.floatingStartsSmall) miniBounds() else bigBounds())
-        }
+    /** Opens [pkg] over the game, growing out of [from]; [small] puts it in the top-right corner. */
+    fun launchFloating(pkg: String, from: PointF?, small: Boolean = prefs.floatingStartsSmall) {
         closePanel()
-        floatingMini.value = prefs.floatingStartsSmall
-        runCatching { startActivityAsUser(intent, options.toBundle(), UserHandle.CURRENT) }
-            .onFailure { Logging.e(TAG, "floating launch failed for $pkg", it); return }
-        trackFloating(pkg)
-    }
-
-    private fun bigBounds(): Rect {
-        val screen = windowManager.currentWindowMetrics.bounds
-        val landscape = screen.width() > screen.height()
-        val height = (screen.height() * if (landscape) 0.86f else 0.55f).toInt()
-        val width = if (landscape) (height * 9f / 16f).toInt() else (screen.width() * 0.8f).toInt()
-        val left = (screen.width() - width) / 2 + if (landscape) screen.width() / 8 else 0
-        val top = (screen.height() - height) / 2
-        return Rect(left, top, left + width, top + height)
-    }
-
-    private fun miniBounds(): Rect {
-        val screen = windowManager.currentWindowMetrics.bounds
-        val height = (minOf(screen.width(), screen.height()) * 0.5f).toInt()
-        val width = (height * 9f / 16f).toInt()
-        val margin = dp(12)
-        return Rect(screen.width() - width - margin, margin, screen.width() - margin, margin + height)
-    }
-
-    /** Finds the floating task, then keeps its caption on its edge until the task goes away. */
-    private fun trackFloating(pkg: String) {
-        floatJob?.cancel()
-        floatJob = lifecycleScope.launch {
-            floatingTaskId = -1
-            var bounds: Rect? = null
-            for (attempt in 0 until TRACK_ATTEMPTS) {
-                delay(TRACK_INTERVAL)
-                val found = freeformTask(pkg) ?: continue
-                floatingTaskId = found.first
-                break
-            }
-            if (floatingTaskId == -1) return@launch
-            while (isActive) {
-                val current = freeformTask(pkg, floatingTaskId)
-                if (current == null) {
-                    removeCaption()
-                    floatingTaskId = -1
-                    return@launch
-                }
-                if (current.second != bounds || captionView == null) {
-                    bounds = current.second
-                    placeCaption(current.second)
-                }
-                delay(TRACK_INTERVAL)
-            }
-        }
-    }
-
-    private fun freeformTask(pkg: String, taskId: Int = -1): Pair<Int, Rect>? = runCatching {
-        ActivityTaskManager.getInstance().getTasks(MAX_TASKS)
-            .firstOrNull {
-                (taskId == -1 || it.taskId == taskId) &&
-                    it.topActivity?.packageName == pkg &&
-                    it.configuration.windowConfiguration.windowingMode ==
-                    WindowConfiguration.WINDOWING_MODE_FREEFORM
-            }
-            ?.let { it.taskId to Rect(it.configuration.windowConfiguration.bounds) }
-    }.getOrNull()
-
-    fun toggleFloatingSize() {
-        if (floatingTaskId == -1) return
-        val mini = !floatingMini.value
-        runCatching {
-            ActivityTaskManager.getService().resizeTask(
-                floatingTaskId,
-                if (mini) miniBounds() else bigBounds(),
-                ActivityTaskManager.RESIZE_MODE_USER,
-            )
-        }.onFailure { Logging.e(TAG, "resizeTask failed", it); return }
-        floatingMini.value = mini
-    }
-
-    fun closeFloating() {
-        if (floatingTaskId == -1) return
-        runCatching { ActivityTaskManager.getService().removeTask(floatingTaskId) }
-        floatJob?.cancel()
-        floatingTaskId = -1
-        removeCaption()
-    }
-
-    private fun placeCaption(window: Rect) {
-        val width = dp(CAPTION_WIDTH_DP)
-        val height = dp(CAPTION_HEIGHT_DP)
-        val params = captionParams ?: overlayParams(width, height, "GamePanelCaption").also {
-            it.gravity = Gravity.TOP or Gravity.START
-            captionParams = it
-        }
-        params.x = window.centerX() - width / 2
-        // Full size: on the window's top edge. Mini: just below it, clear of the app's own UI.
-        params.y = if (floatingMini.value) window.bottom + dp(4)
-        else (window.top - height / 2).coerceAtLeast(0)
-        val view = captionView
-        if (view == null) {
-            captionView = composeView {
-                WindowCaption(
-                    mini = floatingMini,
-                    theme = prefs.theme,
-                    onToggle = ::toggleFloatingSize,
-                    onClose = ::closeFloating,
-                )
-            }
-            runCatching { windowManager.addView(captionView, params) }
-                .onFailure { Logging.e(TAG, "addView caption failed", it); captionView = null }
-        } else {
-            runCatching { windowManager.updateViewLayout(view, params) }
-        }
-    }
-
-    private fun removeCaption() {
-        captionView?.let {
-            it.disposeComposition()
-            runCatching { windowManager.removeViewImmediate(it) }
-        }
-        captionView = null
-        captionParams = null
+        floats.firstOrNull { it.pkg == pkg }?.let { return it.reopen() }
+        while (floats.size >= MAX_FLOATS) floats.removeAt(0).close()
+        val app = FloatingApp(
+            this, pkg, shelf.icon(pkg).value?.asAndroidBitmap(), prefs, small, from,
+            miniSlot = { app, right ->
+                floats.takeWhile { it !== app }.count { it.isMini && it.isMiniOnRight == right }
+            },
+            onClosed = { floats.remove(it) },
+        )
+        if (app.open()) floats += app
     }
 
     // ---- Helpers -------------------------------------------------------------------------------
 
-    fun appLabel(pkg: String): String = runCatching {
-        packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString()
-    }.getOrDefault(pkg)
-
-    fun appIcon(pkg: String) = runCatching { packageManager.getApplicationIcon(pkg) }.getOrNull()
-
-    private fun overlayParams(width: Int, height: Int, name: String) = WindowManager.LayoutParams(
+    private fun overlayParams(type: Int, width: Int, height: Int, name: String) = WindowManager.LayoutParams(
         width,
         height,
-        WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+        type,
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            // One finger can stay on the game while another uses the panel.
+            WindowManager.LayoutParams.FLAG_SPLIT_TOUCH,
         PixelFormat.TRANSLUCENT,
     ).apply {
         layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        fitInsetsTypes = 0
+        setTrustedOverlay()
         title = name
     }
-
-    private fun composeView(content: @Composable () -> Unit) =
-        ComposeView(this).apply {
-            setViewTreeLifecycleOwner(this@GamePanelService)
-            setViewTreeSavedStateRegistryOwner(this@GamePanelService)
-            setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnDetachedFromWindow)
-            setContent(content)
-        }
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     companion object {
         private const val TAG = "GamePanelService"
-        private const val HANDLE_TOUCH_WIDTH_DP = 22
-        private const val HANDLE_HEIGHT_DP = 96
-        private const val CAPTION_WIDTH_DP = 112
-        private const val CAPTION_HEIGHT_DP = 28
         private const val FAST_INTERVAL = 500L
         private const val SLOW_EVERY = 4
         private const val FPS_HISTORY = 40
-        private const val SCREENSHOT_DELAY_MS = 350L
-        private const val TRACK_INTERVAL = 400L
-        private const val TRACK_ATTEMPTS = 15
-        private const val MAX_TASKS = 20
+        private const val SCREENSHOT_DELAY_MS = 450L
+        private const val PREPARE_DELAY_MS = 1500L
+
+        /** More windows than this and the oldest one closes. */
+        private const val MAX_FLOATS = 2
+
+        /** Part of the way after which letting go opens the panel. */
+        private const val PULL_OPENS = 0.3f
+        private const val QUICK_PULL_DP = 220
     }
 }
