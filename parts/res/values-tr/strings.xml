@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     SPDX-FileCopyrightText: 2026 Taha Keleş
+     SPDX-License-Identifier: Apache-2.0
+-->
+<resources>
+    <!-- Game panel -->
+    <string name="game_panel_title">Oyun paneli</string>
+    <string name="game_panel_summary">Oyun oynarken ekran kenarından kaydırın: anlık değerler, hızlı ayarlar ve pencerede açılan uygulamalar</string>
+    <string name="game_panel_enable">Oyun panelini kullan</string>
+    <string name="game_panel_right_edge">Tutamaç sağ kenarda</string>
+    <string name="game_panel_right_edge_on">Sağ kenardan içeri kaydırın</string>
+    <string name="game_panel_right_edge_off">Sol kenardan içeri kaydırın</string>
+    <string name="game_panel_apps">Pencerede açılan uygulamalar</string>
+    <string name="game_panel_footer">Tutamaç, Termal profillerde Oyun veya Benchmark profili seçili uygulamalarda görünür. Oyunlar otomatik algılanır; algılanmayan bir oyun için profili elle seçin. Tutamacın yerini değiştirmek için kenar boyunca sürükleyin.</string>
+    <string name="game_panel_dnd">Rahatsız etme</string>
+    <string name="game_panel_brightness">Parlaklık kilidi</string>
+    <string name="game_panel_hud">FPS göstergesi</string>
+    <string name="game_panel_tab_status">Durum</string>
+    <string name="game_panel_tab_tools">Araçlar</string>
+    <string name="game_panel_tab_windows">Pencereler</string>
+    <string name="game_panel_settings">Oyun paneli ayarları</string>
+    <string name="game_panel_week">Bu hafta %1$s</string>
+    <string name="game_panel_cpu">İşlemci</string>
+    <string name="game_panel_gpu">Grafik</string>
+    <string name="game_panel_temp">Sıcaklık</string>
+    <string name="game_panel_temp_cpu">işlemci</string>
+    <string name="game_panel_smooth">Akıcı oynuyorsun</string>
+    <string name="game_panel_stutter">Kare düşüşü var</string>
+    <string name="game_panel_fps_window">Son anlarda en düşük %1$d FPS</string>
+    <string name="game_panel_battery_level">Pil %%%1$d</string>
+    <string name="game_panel_charging">Şarj oluyor</string>
+    <string name="game_panel_mode_quiet">Sessiz</string>
+    <string name="game_panel_mode_balanced">Dengeli</string>
+    <string name="game_panel_mode_performance">Performans</string>
+    <string name="game_panel_screenshot">Ekran görüntüsü</string>
+    <string name="game_panel_tap">Dokun</string>
+    <string name="game_panel_on">Açık</string>
+    <string name="game_panel_off">Kapalı</string>
+    <string name="game_panel_brightness_level">Parlaklık</string>
+    <string name="game_panel_more">Diğer ayarlar</string>
+    <string name="game_panel_windows_title">Pencerede aç</string>
+    <string name="game_panel_windows_hint">Oyun arkada açık kalır. Penceredeki tutamaçla onu köşeye alabilirsin.</string>
+    <string name="game_panel_window_large">Büyük pencere</string>
+    <string name="game_panel_window_corner">Sağ üst köşe</string>
+    <string name="game_panel_add">Ekle</string>
+    <string name="game_panel_caption_shrink">Köşeye al</string>
+    <string name="game_panel_caption_grow">Büyüt</string>
+    <string name="game_panel_caption_close">Pencereyi kapat</string>
+    <string name="game_panel_minutes">%1$d dk</string>
+    <string name="game_panel_hours_minutes">%1$d sa %2$d dk</string>
+    <string name="game_panel_theme">Panel renkleri</string>
+    <string name="game_panel_theme_wallpaper">Duvar kağıdı</string>
+    <string name="game_panel_theme_green">Yeşil</string>
+    <string name="game_panel_theme_purple">Mor</string>
+    <string name="game_panel_theme_orange">Turuncu</string>
+    <string name="game_panel_theme_light">Açık</string>
+</resources>
